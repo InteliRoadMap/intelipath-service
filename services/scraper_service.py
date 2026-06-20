@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import Company, Recruitment, RecruitmentPost
-from ..schemas import RecruitmentPostResponse, CompanyResponse, RecruitmentResponse
+from models import Company, Recruitment, RecruitmentPost
+from schemas import RecruitmentPostResponse, CompanyResponse, RecruitmentResponse
 import uuid
 
 def get_recruitment_posts(db: Session):

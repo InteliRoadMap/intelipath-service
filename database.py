@@ -1,6 +1,6 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
-from .config import settings
+from config import settings
 
 # In SQLAlchemy, the connection URL for asyncpg or psycopg2 differs slightly.
 # We'll use sync SQLAlchemy with psycopg2 as per the original spring boot jpa synchronous flow.

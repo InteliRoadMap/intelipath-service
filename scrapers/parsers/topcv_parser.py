@@ -1,7 +1,7 @@
-from ...models import Company, Recruitment, RecruitmentPost
-from ...database import SessionLocal
-from ..engines.curl_engine import CurlEngine
-from ...config import settings
+from models import Company, Recruitment, RecruitmentPost
+from database import SessionLocal
+from scrapers.engines.curl_engine import CurlEngine
+from config import settings
 import logging
 import re
 import time

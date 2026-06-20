@@ -2,7 +2,7 @@ import uuid
 from sqlalchemy import Column, String, Text, Date, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from .database import Base
+from database import Base
 
 class Company(Base):
     __tablename__ = "companies"

@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from ..database import get_db
-from ..services import scraper_service
-from ..schemas import RecruitmentPostResponse, CompanyResponse, RecruitmentResponse
+from database import get_db
+from services import scraper_service
+from schemas import RecruitmentPostResponse, CompanyResponse, RecruitmentResponse
 
 router = APIRouter(prefix="/api/v1/scraper", tags=["scraper"])
 
