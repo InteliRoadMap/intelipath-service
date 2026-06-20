@@ -1,19 +1,19 @@
-from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
-from database import get_db
-from services import scraper_service
-from schemas import RecruitmentPostResponse, CompanyResponse, RecruitmentResponse
+from fastapi import APIRouter, HTTPException, Query
+from scrapers.parsers.topcv_parser import parse_topcv_jobs
 
 router = APIRouter(prefix="/api/v1/scraper", tags=["scraper"])
 
-@router.get("/recruitment-posts", response_model=RecruitmentPostResponse)
-def get_recruitment_posts(db: Session = Depends(get_db)):
-    return scraper_service.get_recruitment_posts(db)
-
-@router.get("/company/{company_id}", response_model=CompanyResponse)
-def get_company_info(company_id: str, db: Session = Depends(get_db)):
-    return scraper_service.get_company_infos(db, company_id)
-
-@router.get("/recruitment/{recruitment_id}", response_model=RecruitmentResponse)
-def get_recruitment_info(recruitment_id: str, db: Session = Depends(get_db)):
-    return scraper_service.get_recruitment_infos(db, recruitment_id)
+@router.get(
+    "/scrape/topcv/{limit}", 
+    status_code=200,
+    summary="Start TopCV Scraper",
+    description="Triggers the web scraper for TopCV. Pass a `limit` parameter to restrict the number of job posts fetched. Enter `0` or negative numbers for no limit."
+)
+def start_topcv_scrape(limit: str):
+    # Validate input type
+    if not limit.isdigit() and not (limit.startswith('-') and limit[1:].isdigit()):
+        raise HTTPException(status_code=400, detail="Invalid type: 'limit' must be an integer.")
+    
+    limit_int = int(limit)
+    # Runs synchronously and returns the scraped data without saving to DB
+    return parse_topcv_jobs(limiter=limit_int)

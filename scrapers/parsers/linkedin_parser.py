@@ -1,6 +1,7 @@
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
+from config import settings
 import logging
 
 logger = logging.getLogger(__name__)
@@ -10,24 +11,21 @@ def parse_linkedin_jobs():
     
     options = Options()
     options.add_argument("--headless=new")
-    
+    driver = None
+
     try:
         driver = webdriver.Chrome(options=options)
-        driver.get("https://example.com")
-        
+        driver.get(settings.linkedin_target)
+
         title = driver.title
         logger.info(f"Page title: {title}")
-        
-        heading = driver.find_element(By.TAG_NAME, "h1")
-        logger.info(f"Heading: {heading.text}")
-        
-        with open("jobs.txt", "w", encoding="utf-8") as f:
-            f.write(f"{title}\n{heading.text}")
-            
+
+        headings = driver.find_elements(By.TAG_NAME, "h1")
+        if headings:
+            logger.info(f"Heading: {headings[0].text}")
+
     except Exception as e:
         logger.error(f"Error parsing LinkedIn jobs: {e}")
     finally:
-        try:
+        if driver:
             driver.quit()
-        except:
-            pass

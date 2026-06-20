@@ -22,6 +22,10 @@ class RecruitmentPostResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+class ScrapeStartResponse(BaseModel):
+    status: str
+    message: str
+
 class CompanyResponse(BaseModel):
     companyId: Optional[str] = None
     companyLink: Optional[str] = None
