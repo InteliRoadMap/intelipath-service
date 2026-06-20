@@ -3,6 +3,8 @@
 .venv
 env/
 venv/
+.venv/
+env/
 ENV/
 env.bak/
 venv.bak/
@@ -39,3 +41,10 @@ share/python-wheels/
 .vscode/
 *.swp
 *.swo
+
+# Testing and Logs
+*.log
+jobs.txt
+.pytest_cache/
+coverage.xml
+htmlcov/
