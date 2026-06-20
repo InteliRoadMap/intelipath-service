@@ -23,8 +23,11 @@ class CurlEngine:
                 # Randomized delay to simulate human timing (same as Java version)
                 time.sleep(1.0 + random.random() * 2.0)
 
+                import os
+                curl_cmd = "curl.exe" if os.name == "nt" else "curl"
+                
                 command = [
-                    "curl.exe",
+                    curl_cmd,
                     "-s",  # silent
                     "-H", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
                     "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",

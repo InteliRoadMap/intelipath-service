@@ -1,5 +1,5 @@
-from fastapi import APIRouter, HTTPException, Query
-from scrapers.parsers.topcv_parser import parse_topcv_jobs
+from fastapi import APIRouter, HTTPException
+from app.scrapers.parsers.topcv_parser import parse_topcv_jobs
 
 router = APIRouter(prefix="/api/v1/scraper", tags=["scraper"])
 

@@ -1,5 +1,5 @@
-from scrapers.engines.curl_engine import CurlEngine
-from config import settings
+from app.scrapers.engines.curl_engine import CurlEngine
+from app.config.config import settings
 import logging
 import re
 import time

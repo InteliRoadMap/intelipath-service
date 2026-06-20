@@ -1,7 +1,7 @@
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
-from config import settings
+from app.config.config import settings
 import logging
 
 logger = logging.getLogger(__name__)
