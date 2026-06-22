@@ -1,82 +1,81 @@
 # Intelipath AI Service
 
-This handles heavy AI computations and data extractions (like converting PDFs to Markdown) for the Intelipath application.
+FastAPI service for Intelipath backend tasks:
 
-## Architecture
-- **Framework**: FastAPI
-- **Core Library**: MarkItDown (by Microsoft)
-- **Role**: AI Worker Node (Stateless)
+- Document extraction from remote files using MarkItDown
+- Skill extraction from job descriptions
+- TopCV recruitment scraping through an OS-level curl engine
 
-## 🛠️ Setup Instructions
+## Requirements
 
-### 1. Create a Virtual Environment
-# Intelipath Jobscraper Service
+- Python 3.11
+- curl available on PATH for local scraper runs
 
-A fast, lightweight, and stateless web scraping API built with **FastAPI** and **Python**. It is designed to scrape job recruitment listings from platforms like TopCV and parse them into a structured JSON format.
-
-## Key Features
-- **Stateless Architecture:** Operates entirely in-memory without needing a database connection. Data is parsed and immediately returned as a JSON response.
-- **CloudFlare Bypass:** Uses an OS-level `curl` subprocess engine to effectively bypass CloudFlare anti-bot protections and strict rate limiting.
-- **Dynamic Translation & Standardization:** Automatically translates Vietnamese property keys into standard English `snake_case` keys for easy backend consumption.
+Docker installs curl automatically.
 
 ## Configuration
-The application falls back to defaults defined in `app/config/config.py`. However, you can configure the behavior by creating a `.env` file in the root directory:
+
+The app reads environment variables from `.env` in the project root when present.
 
 ```env
-THREAD_SLEEP=500  # Delay between requests in milliseconds
-TOPCV_TARGET=https://www.topcv.vn/viec-lam
+THREAD_SLEEP=500
+TOPCV_TARGET=https://www.topcv.vn/tim-viec-lam-cong-nghe-thong-tin-cr257
+LINKEDIN_TARGET=https://vn.linkedin.com/jobs
 ```
 
-## How to Run Locally
+Defaults are defined in `app/config/config.py`.
 
-### Option 1: Quick Start (Windows)
-Double-click the `run.bat` file in the project directory, or run it via terminal:
-```bash
+## Run Locally
+
+Create and activate the virtual environment:
+
+```powershell
 python -m venv venv
-.\run.bat
+.\venv\Scripts\activate
 ```
 
-### 2. Activate the Virtual Environment
-- **Windows**:
-  ```bash
-  venv\Scripts\activate
-  ```
-- **Mac/Linux**:
-  ```bash
-  source venv/bin/activate
-  ```
-### Option 2: Manual Start
-Activate your virtual environment and start the Uvicorn server:
-```bash
-venv\Scripts\activate
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-```
+Install dependencies:
 
-## How to Run in Docker
-The project includes a `Dockerfile` for easy cross-platform deployment. The internal `CurlEngine` automatically detects Linux and runs the appropriate OS-level `curl` command.
-
-1. **Build the image:**
-```bash
-docker build -t jobscraper-api .
-```
-
-### 3. Install Dependencies
-2. **Run the container:**
-```bash
+```powershell
 pip install -r requirements.txt
-docker run -d -p 8000:8000 --name jobscraper-container jobscraper-api
 ```
 
-### 4. Run the Server
-```bash
+Start the API:
+
+```powershell
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-## API Documentation
-Once the server is running, visit:
-- **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **Redoc**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
+On Windows, you can also run:
 
-## Usage
-Once the server is running, navigate to the interactive Swagger UI documentation to trigger the scraper:
-`http://localhost:8000/docs`
+```powershell
+.\app\run.bat
+```
+
+## Run in Docker
+
+Build the image:
+
+```bash
+docker build -t intelipath-ai-service .
+```
+
+Run the container:
+
+```bash
+docker run -d -p 8000:8000 --name intelipath-ai-service intelipath-ai-service
+```
+
+## API
+
+Once the server is running:
+
+- Swagger UI: http://localhost:8000/docs
+- ReDoc: http://localhost:8000/redoc
+
+Main endpoints:
+
+- `POST /api/extract`
+- `POST /api/extract-skills`
+- `GET /api/v1/scraper/scrape/topcv/{limit}`
+- MCP Streamable HTTP: `http://localhost:8000/mcp`

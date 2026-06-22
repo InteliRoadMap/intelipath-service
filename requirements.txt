@@ -1,11 +1,10 @@
 fastapi
 uvicorn
+fastmcp==3.4.2
 python-multipart
 markitdown[all]
 requests
 pydantic-settings
 beautifulsoup4
 selenium
-requests
-apscheduler
 python-dotenv
