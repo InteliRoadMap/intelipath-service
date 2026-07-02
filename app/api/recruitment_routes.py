@@ -1,19 +1,22 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from app.api.security import verify_api_key
+from app.config.config import settings
 from app.scrapers.parsers.topcv_parser import parse_topcv_jobs
 
-router = APIRouter(prefix="/api/v1/scraper", tags=["scraper"])
+router = APIRouter(prefix="/api/v1/scraper", tags=["scraper"], dependencies=[Depends(verify_api_key)])
 
 @router.get(
-    "/scrape/topcv/{limit}", 
+    "/scrape/topcv/{limit}",
     status_code=200,
     summary="Start TopCV Scraper",
-    description="Triggers the web scraper for TopCV. Pass a `limit` parameter to restrict the number of job posts fetched. Enter `0` or negative numbers for no limit."
+    description=f"Triggers the web scraper for TopCV. `limit` must be a positive integer, capped at {settings.max_scrape_limit} job posts per request."
 )
-def start_topcv_scrape(limit: str):
-    # Validate input type
-    if not limit.isdigit() and not (limit.startswith('-') and limit[1:].isdigit()):
-        raise HTTPException(status_code=400, detail="Invalid type: 'limit' must be an integer.")
-    
-    limit_int = int(limit)
-    # Runs synchronously and returns the scraped data without saving to DB
-    return parse_topcv_jobs(limiter=limit_int)
+def start_topcv_scrape(limit: int):
+    if limit <= 0:
+        raise HTTPException(status_code=400, detail="'limit' must be a positive integer.")
+    if limit > settings.max_scrape_limit:
+        raise HTTPException(status_code=400, detail=f"'limit' must not exceed {settings.max_scrape_limit}.")
+
+    # Runs synchronously (FastAPI executes sync `def` routes in a worker threadpool,
+    # so this does not block the event loop) and returns the scraped data without saving to DB
+    return parse_topcv_jobs(limiter=limit)

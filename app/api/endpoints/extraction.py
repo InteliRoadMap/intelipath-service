@@ -1,5 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 import requests
+from app.api.security import verify_api_key
 from app.schemas.extraction import ExtractRequest, SkillExtractRequest, SkillExtractResponse
 import re
 from app.services.markitdown_service import extract_markdown_from_url
@@ -8,7 +9,7 @@ import logging
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_key)])
 
 @router.post("/extract")
 async def extract_content(request: ExtractRequest):
