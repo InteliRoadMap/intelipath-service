@@ -8,3 +8,4 @@ pydantic-settings
 beautifulsoup4
 selenium
 python-dotenv
+openai>=1.0
