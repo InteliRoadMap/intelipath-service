@@ -4,6 +4,9 @@ import logging
 import re
 import time
 from datetime import datetime, timedelta
+from sqlalchemy.orm import Session
+from app.db.models import Company, Recruitment, RecruitmentPost
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +104,13 @@ def scrape_company_detail(company_link: str, company_id: str) -> dict | None:
         contacts = doc.select(".company-info .box-body__address")
     company_contact = get_descriptions(contacts)
 
+    company_info["introduction"] = company_intro
+
     return {
         "company_id": company_id,
         "company_link": company_link,
         "logo": company_logo,
         "name": company_name,
-        "introduction": company_intro,
         "info": company_info,
         "contact": company_contact,
     }
@@ -262,7 +266,7 @@ def scrape_recruitment_detail(recruitment_link: str, recruitment_id: str) -> dic
             tag_list = [t.text.strip() for t in children[1].find_all(recursive=False)]
             recruitment_related_tag[tag_name] = tag_list
 
-    return {
+    recruitment_data = {
         "recruitment_id": recruitment_id,
         "recruitment_link": recruitment_link,
         "title": recruitment_title,
@@ -276,10 +280,10 @@ def scrape_recruitment_detail(recruitment_link: str, recruitment_id: str) -> dic
         "related_tags": recruitment_related_tag,
     }
 
+    return recruitment_data
 
-def parse_topcv_jobs(limiter) -> dict:
-    """Scrape TopCV jobs and return a dict of scraped results (no DB)."""
-    import uuid
+def parse_topcv_jobs(limiter: int, db: Session) -> None:
+    """Scrape TopCV jobs and save raw data to DB."""
     logger.info("Starting TopCv Jobs Scraper")
     limit_on = limiter > 0
 
@@ -358,6 +362,12 @@ def parse_topcv_jobs(limiter) -> dict:
                     company = scrape_company_detail(company_link, company_id)
                     if company:
                         companies_dict[company_id] = company
+                        # Save to DB
+                        db_company = db.query(Company).filter(Company.company_id == company_id).first()
+                        if not db_company:
+                            db_company = Company(**company)
+                            db.add(db_company)
+                            db.commit()
                 else:
                     company = companies_dict[company_id]
 
@@ -365,6 +375,28 @@ def parse_topcv_jobs(limiter) -> dict:
                     recruitment = scrape_recruitment_detail(recruitment_link, recruitment_id)
                     if recruitment:
                         recruitments_dict[recruitment_id] = recruitment
+                        # Save to DB
+                        db_recruitment = db.query(Recruitment).filter(Recruitment.recruitment_id == recruitment_id).first()
+                        if not db_recruitment:
+                            # Convert application_deadline to date object for DB
+                            deadline = recruitment["application_deadline"]
+                            if isinstance(deadline, str):
+                                deadline = datetime.strptime(deadline, "%Y-%m-%d").date()
+                            db_recruitment = Recruitment(
+                                recruitment_id=recruitment["recruitment_id"],
+                                recruitment_link=recruitment["recruitment_link"],
+                                title=recruitment["title"],
+                                salary=recruitment["salary"],
+                                location=recruitment["location"],
+                                experience=recruitment["experience"],
+                                application_deadline=deadline,
+                                tags=recruitment["tags"],
+                                descriptions=recruitment["descriptions"],
+                                general_infos=recruitment["general_infos"],
+                                related_tags=recruitment["related_tags"]
+                            )
+                            db.add(db_recruitment)
+                            db.commit()
                 else:
                     recruitment = recruitments_dict[recruitment_id]
 
@@ -376,15 +408,29 @@ def parse_topcv_jobs(limiter) -> dict:
                         "expire_at": recruitment["application_deadline"]
                     }
                     recruitment_posts.append(post)
+                    # Save to DB
+                    db_post = db.query(RecruitmentPost).filter(
+                        RecruitmentPost.company_id == company["company_id"],
+                        RecruitmentPost.recruitment_id == recruitment["recruitment_id"]
+                    ).first()
+                    if not db_post:
+                        deadline = post["expire_at"]
+                        if isinstance(deadline, str):
+                            deadline = datetime.strptime(deadline, "%Y-%m-%d").date()
+                        db_post = RecruitmentPost(
+                            post_id=post["post_id"],
+                            company_id=post["company_id"],
+                            recruitment_id=post["recruitment_id"],
+                            expire_at=deadline
+                        )
+                        db.add(db_post)
+                        db.commit()
 
             except Exception as e:
                 logger.error(f"Error scraping a job: {e}")
+                db.rollback()
 
         current_page += 1
 
     logger.info(f"Scraping complete. Total jobs scraped: {len(recruitment_posts)}")
-    return {
-        "recruitment_posts": recruitment_posts,
-        "companies": list(companies_dict.values()),
-        "recruitments": list(recruitments_dict.values())
-    }
+    return
