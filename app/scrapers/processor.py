@@ -7,10 +7,10 @@ from app.db.models import Company, Recruitment, ProcessedCompany, ProcessedRecru
 logger = logging.getLogger(__name__)
 
 def summarize_text(prompt: str) -> str | None:
+    if not settings.llm_api_key:
+        logger.warning("LLM_API_KEY missing; skipping AI summary.")
+        return None
     try:
-        if not settings.llm_api_key:
-            raise ValueError("AI API key (LLM_API_KEY) is missing.")
-            
         response = completion(
             model=settings.llm_model,
             messages=[{"role": "user", "content": prompt}],
@@ -19,17 +19,8 @@ def summarize_text(prompt: str) -> str | None:
         )
         return response.choices[0].message.content
     except Exception as e:
-        logger.warning(f"Online AI failed ({e}). Falling back to local AI ({settings.local_ai_model}).")
-        try:
-            response = completion(
-                model=settings.local_ai_model,
-                messages=[{"role": "user", "content": prompt}],
-                api_base=settings.local_ai_api_base
-            )
-            return response.choices[0].message.content
-        except Exception as local_e:
-            logger.error(f"Local AI also failed: {local_e}")
-            return None
+        logger.error(f"AI summary failed: {e}")
+        return None
 
 def process_unprocessed_data(db: Session):
     logger.info("Starting AI processing for unprocessed data.")

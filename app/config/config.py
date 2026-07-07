@@ -15,8 +15,6 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_base_url: str = "https://api.openai.com/v1"
 
-    local_ai_model: str = "ollama/llama3"
-    local_ai_api_base: str = "http://localhost:11434"
     database_url: str = "postgresql://postgres:12345@localhost/Scraper"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
