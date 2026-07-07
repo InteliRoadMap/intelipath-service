@@ -48,3 +48,5 @@ jobs.txt
 .pytest_cache/
 coverage.xml
 htmlcov/
+
+*out

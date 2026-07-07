@@ -5,7 +5,7 @@ from app.config.config import settings
 from app.scrapers.parsers.topcv_parser import parse_topcv_jobs
 from app.scrapers.processor import process_unprocessed_data
 from app.db.database import get_db, engine
-from app.db.models import Base, ProcessedCompany, ProcessedRecruitment
+from app.db.models import Base, ProcessedCompany, ProcessedRecruitment, RecruitmentPost
 
 # Ensure tables exist for local testing
 Base.metadata.create_all(bind=engine)
@@ -33,11 +33,22 @@ def start_topcv_scrape(limit: int, db: Session = Depends(get_db)):
     # 3. Fetch processed records
     processed_companies = db.query(ProcessedCompany).all()
     processed_recruitments = db.query(ProcessedRecruitment).all()
+    recruitment_posts = db.query(RecruitmentPost).all()
     
     def to_dict(obj):
-        return {k: v for k, v in obj.__dict__.items() if not k.startswith('_')}
+        d = {k: v for k, v in obj.__dict__.items() if not k.startswith('_')}
+        # serialize UUID and Date to string if needed, FastAPI usually handles this,
+        # but to be perfectly safe with dictionary conversion:
+        if 'post_id' in d and hasattr(d['post_id'], '__str__'):
+            d['post_id'] = str(d['post_id'])
+        if 'expire_at' in d and hasattr(d['expire_at'], '__str__'):
+            d['expire_at'] = str(d['expire_at'])
+        if 'application_deadline' in d and hasattr(d['application_deadline'], '__str__'):
+            d['application_deadline'] = str(d['application_deadline'])
+        return d
         
     return {
         "processed_companies": [to_dict(c) for c in processed_companies],
-        "processed_recruitments": [to_dict(r) for r in processed_recruitments]
+        "processed_recruitments": [to_dict(r) for r in processed_recruitments],
+        "recruitment_posts": [to_dict(p) for p in recruitment_posts]
     }
