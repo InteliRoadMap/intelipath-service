@@ -42,10 +42,11 @@ def _get_client():
     return _client
 
 
-def complete_json(system_prompt: str, user_prompt: str) -> Optional[dict]:
+def complete_text(system_prompt: str, user_prompt: str) -> Optional[str]:
     """
-    Run a chat completion that must return a single JSON object. Returns the
-    parsed dict, or None if AI is disabled or the call/parse fails.
+    Run a chat completion and return the raw response text (a JSON string when the
+    prompt asks for JSON). Returns None if AI is disabled or the call fails. Use
+    this when the caller wants the raw content; use complete_json to get it parsed.
     """
     client = _get_client()
     if client is None:
@@ -60,10 +61,24 @@ def complete_json(system_prompt: str, user_prompt: str) -> Optional[dict]:
                 {"role": "user", "content": user_prompt},
             ],
         )
-        content = response.choices[0].message.content
-        return json.loads(content) if content else None
+        return response.choices[0].message.content
     except Exception as exc:  # noqa: BLE001 - callers fall back to regex
         logger.error("LLM completion failed: %s", exc)
+        return None
+
+
+def complete_json(system_prompt: str, user_prompt: str) -> Optional[dict]:
+    """
+    Run a chat completion that must return a single JSON object. Returns the
+    parsed dict, or None if AI is disabled or the call/parse fails.
+    """
+    content = complete_text(system_prompt, user_prompt)
+    if not content:
+        return None
+    try:
+        return json.loads(content)
+    except (ValueError, TypeError) as exc:
+        logger.error("LLM JSON parse failed: %s", exc)
         return None
 
 

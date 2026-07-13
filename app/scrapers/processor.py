@@ -1,7 +1,7 @@
 import logging
 from sqlalchemy.orm import Session
-from litellm import completion
 from app.config.config import settings
+from app.services.llm_service import complete_text
 from app.db.models import Company, Recruitment, ProcessedCompany, ProcessedRecruitment
 
 logger = logging.getLogger(__name__)
@@ -25,25 +25,12 @@ NORMALIZER_SYSTEM_PROMPT = (
 
 
 def summarize_text(prompt: str, system_prompt: str = NORMALIZER_SYSTEM_PROMPT) -> str | None:
+    # Uses the shared OpenAI-compatible client (app.services.llm_service), the same
+    # one the rest of the AI service uses — deterministic (temp 0), JSON-object output.
     if not settings.llm_api_key:
         logger.warning("LLM_API_KEY missing; skipping AI summary.")
         return None
-    try:
-        response = completion(
-            model=settings.llm_model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            api_key=settings.llm_api_key,
-            api_base=settings.llm_base_url if settings.llm_base_url else None,
-            temperature=0,  # deterministic normalization, not creative writing
-            response_format={"type": "json_object"},  # force a JSON object back
-        )
-        return response.choices[0].message.content
-    except Exception as e:
-        logger.error(f"AI summary failed: {e}")
-        return None
+    return complete_text(system_prompt, prompt)
 
 
 def _jsonify(value) -> str:
