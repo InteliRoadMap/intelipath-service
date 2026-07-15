@@ -17,6 +17,14 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://postgres:12345@localhost/Scraper"
 
+    # FLM (FPT Learning Management) scraper. Auth is the browser session cookie
+    # (login via FEID first, then copy the full Cookie header). Be polite: keep a
+    # delay between requests.
+    flm_base_url: str = "https://flm.fpt.edu.vn"
+    flm_cookie: str = ""
+    flm_delay_ms: int = 800
+    flm_user_agent: str = ""
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 settings = Settings()
