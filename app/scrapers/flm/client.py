@@ -192,8 +192,15 @@ class FlmClient:
             params["curriculumID"] = cur_id
         return self.get_soup("/gui/role/student/Syllabuses", params)
 
+    SYLLABUS_DETAILS_PATH = "/gui/role/student/SyllabusDetails"
+
     def syllabus_details(self, syl_id) -> BeautifulSoup:
-        return self.get_soup("/gui/role/student/SyllabusDetails", {"sylid": syl_id})
+        return self.get_soup(self.SYLLABUS_DETAILS_PATH, {"sylid": syl_id})
+
+    def syllabus_details_url(self, syl_id) -> str:
+        """The page's own URL — session download hrefs are relative to it, so the
+        parser needs it to resolve them (see parsers._resolve_download)."""
+        return f"{self._url(self.SYLLABUS_DETAILS_PATH)}?sylid={syl_id}"
 
     def search_curriculum(self, keyword: str) -> BeautifulSoup:
         return self.search(

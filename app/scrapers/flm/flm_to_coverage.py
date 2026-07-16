@@ -206,10 +206,14 @@ def load_curriculum(path: str) -> dict[str, dict]:
 def build_overlay(flm: dict, coverage: dict, curriculum: dict[str, dict]) -> dict:
     """
     Merge coverage (skill<->course) with the curriculum (semester/name/credits) and the
-    scraped syllabus (materials/sessions) into a single per-subject overlay the backend
-    seeds directly. The subject set is the *crawled* subjects (the ones we actually have
-    syllabi/skills for); the curriculum only enriches semester/name/credits where the
-    code matches, so a mismatched curriculum (e.g. a different track) never injects noise.
+    scraped syllabus (CLOs/materials/sessions) into a single per-subject overlay the
+    backend seeds directly. The subject set is the *crawled* subjects (the ones we
+    actually have syllabi/skills for); the curriculum only enriches semester/name/credits
+    where the code matches, so a mismatched curriculum (e.g. a different track) never
+    injects noise.
+
+    syllabus[0] is the current version, not merely the first row FLM printed — see
+    parsers.find_syllabus_links, which does the ranking.
     """
     matched_by_code = {s["code"]: s.get("matched", []) for s in coverage.get("subject_coverage", [])}
     flm_by_code = {s.get("code", ""): s for s in flm.get("subjects", []) if s.get("code")}
@@ -231,6 +235,9 @@ def build_overlay(flm: dict, coverage: dict, curriculum: dict[str, dict]) -> dic
                 "prerequisite": cur.get("prerequisite", ""),
                 "description": meta.get("Description", ""),
                 "skills": skills,
+                # CLOs are what the subject page actually shows a student; they were
+                # being computed for skill matching and then thrown away here.
+                "clos": syl.get("clos", []),
                 "materials": syl.get("materials", []),
                 "sessions": syl.get("sessions", []),
             }

@@ -43,7 +43,11 @@ def _print(obj) -> None:
 
 
 def scrape_syllabus(client: FlmClient, code: str, cur_id=None) -> list[dict]:
-    """Search a subject code, then pull each matching syllabus (meta + CLOs)."""
+    """Search a subject code, then pull each matching syllabus (meta + CLOs).
+
+    find_syllabus_links returns the current version first, and downstream consumers
+    read [0], so this list's order is meaningful — don't re-sort it.
+    """
     results = client.search_syllabus(code, cur_id)
     _dump(f"syl_search_{code}", results)
     out = []
@@ -53,10 +57,13 @@ def scrape_syllabus(client: FlmClient, code: str, cur_id=None) -> list[dict]:
         out.append(
             {
                 "sylID": link["sylID"],
+                "approved": link.get("approved", False),
+                "active": link.get("active", False),
+                "decision": link.get("decision", ""),
                 "meta": P.parse_syllabus_meta(page),
                 "clos": P.parse_clos(page),
                 "materials": P.parse_materials(page),
-                "sessions": P.parse_sessions(page),
+                "sessions": P.parse_sessions(page, client.syllabus_details_url(link["sylID"])),
             }
         )
     return out

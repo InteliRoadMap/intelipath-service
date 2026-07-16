@@ -1,14 +1,28 @@
 """
 Parse FLM HTML pages into structured records.
 
-The reference HAR stripped response bodies, so the exact markup isn't known here.
-These parsers are therefore written defensively: they key off stable signals — the
-`sylID` / `curid` links and header-text matching — and fall back to generic table
-extraction. Run the scraper with `--dump <dir>` to save raw HTML, then tighten the
-selectors below against a real page.
+Written against real pages (SyllabusDetails sylID=13165 / PRJ301), but still keyed off
+stable signals — `sylID` / `curid` links and header-text matching — rather than FLM's
+generated ids, which differ per page type. A SyllabusDetails page carries five tables:
+
+    table-detail   subject meta (code, credits, prerequisite, tools, description)
+    gvMaterial     textbook/reference list — bibliographic, NOT downloadable files
+    gvLO           CLOs (4-13 per subject)
+    gvSchedule     sessions; the S-Download column is the only source of real files
+    gvAssessment   assessment scheme (not parsed yet)
+
+Downloads are sparse: across a 28-subject curriculum only ~33 files exist and 7
+subjects have none, so "no material" is a normal state, not a parse failure.
+
+Run the scraper with `--dump <dir>` to save raw HTML when tuning selectors.
 """
+import logging
 import re
+from urllib.parse import urljoin
+
 from bs4 import BeautifulSoup, Tag
+
+log = logging.getLogger(__name__)
 
 _SYL_RE = re.compile(r"SyllabusDetails(?:\.aspx)?\?sylID=(\d+)", re.I)
 _CUR_RE = re.compile(r"CurriculumDetails(?:\.aspx)?\?curid=(\d+)", re.I)
@@ -47,13 +61,82 @@ def all_tables(soup: BeautifulSoup) -> list[list[dict]]:
     return [recs for t in soup.find_all("table") if (recs := table_records(t))]
 
 
+_DECISION_DATE_RE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
+
+
+def _header_index(table: Tag) -> dict:
+    """{header text (lowercased) -> column index} for a table's first row."""
+    rows = table.find_all("tr")
+    if not rows:
+        return {}
+    cells = rows[0].find_all(["th", "td"])
+    return {_clean(c.get_text()).lower(): i for i, c in enumerate(cells)}
+
+
+def _cell(row: Tag, headers: dict, name: str):
+    idx = headers.get(name)
+    if idx is None:
+        return None
+    cells = row.find_all(["td", "th"])
+    return cells[idx] if idx < len(cells) else None
+
+
+def _decision_sort_key(text: str) -> tuple:
+    """(year, month, day) from 'DecisionNo dated MM/DD/YYYY'; zeros when absent."""
+    m = _DECISION_DATE_RE.search(text or "")
+    if not m:
+        return (0, 0, 0)
+    month, day, year = (int(g) for g in m.groups())
+    return (year, month, day)
+
+
 def find_syllabus_links(soup: BeautifulSoup) -> list[dict]:
-    """Discover sylID links on a syllabus search-results page."""
+    """
+    Discover sylID links on a syllabus search-results page, current version first.
+
+    One subject often carries several syllabus versions (PRO192 and DBI202 each have
+    two, and the row's code may differ from the searched one — PRO192 lists PRO192c).
+    FLM does not print them newest-first, so callers that take [0] blindly can land on
+    a superseded version: DBI202's first row parses to zero CLOs, which silently
+    removes the subject's whole skill signal. Rank approved+active, then by decision
+    date, so [0] is the version actually being taught.
+    """
     seen = {}
     for a in soup.find_all("a", href=_SYL_RE):
         sid = _SYL_RE.search(a["href"]).group(1)
-        seen.setdefault(sid, {"sylID": sid, "text": _clean(a.get_text())})
-    return list(seen.values())
+        if sid in seen:
+            continue
+        row = a.find_parent("tr")
+        table = a.find_parent("table")
+        headers = _header_index(table) if table else {}
+        approved = active = False
+        decision = ""
+        code = ""
+        if row is not None:
+            for key, flag in (("isapproved", "approved"), ("isactive", "active")):
+                cell = _cell(row, headers, key)
+                checked = cell.find("input", checked=True) is not None if cell else False
+                if flag == "approved":
+                    approved = checked
+                else:
+                    active = checked
+            dec_cell = _cell(row, headers, "decisionno")
+            decision = _clean(dec_cell.get_text()) if dec_cell else ""
+            code_cell = _cell(row, headers, "subject code")
+            code = _clean(code_cell.get_text()) if code_cell else ""
+        seen[sid] = {
+            "sylID": sid,
+            "text": _clean(a.get_text()),
+            "code": code,
+            "approved": approved,
+            "active": active,
+            "decision": decision,
+        }
+    return sorted(
+        seen.values(),
+        key=lambda s: (s["approved"], s["active"], _decision_sort_key(s["decision"])),
+        reverse=True,
+    )
 
 
 def find_curriculum_links(soup: BeautifulSoup) -> list[dict]:
@@ -269,12 +352,39 @@ def parse_materials(soup: BeautifulSoup) -> list[dict]:
     return []
 
 
-def parse_sessions(soup: BeautifulSoup) -> list[dict]:
+def _resolve_download(r: dict, base_url: str) -> str:
+    """
+    Absolute URL for a session's S-Download link, or "".
+
+    FLM writes these hrefs *relative to the syllabus page*
+    (`../../../download/12674/S/1_PRJ301.zip`), so they must be resolved against the
+    page URL. Two traps live here:
+      - The id in the path (12674) is NOT the sylID of the page (13165). The href is
+        the only source of it, so it can never be reconstructed from the sylID.
+      - Requiring the href to start with "http" drops every real link, silently
+        leaving the overlay with zero downloadable material.
+    """
+    href = (r.get("S-Download_href") or "").strip()
+    if href:
+        if href.lower().startswith("http"):
+            return href
+        if base_url:
+            return urljoin(base_url, href)
+        log.warning("Dropping relative S-Download href %r: parse_sessions got no base_url", href)
+        return ""
+    m = _HTTP_RE.search(r.get("S-Download", "") or "")
+    return m.group(0) if m else ""
+
+
+def parse_sessions(soup: BeautifulSoup, base_url: str = "") -> list[dict]:
     """
     Session-by-session schedule from a SyllabusDetails page — the concrete lessons.
 
     Identified by a table that has both a Session and a Topic column. Each row keeps
     the topic, the LO it maps to, student materials and any download link.
+
+    `base_url` is the URL of the syllabus page itself; download links are relative to
+    it and are dropped without it.
     """
     for t in soup.find_all("table"):
         recs = table_records(t)
@@ -285,10 +395,7 @@ def parse_sessions(soup: BeautifulSoup) -> list[dict]:
             continue
         out = []
         for r in recs:
-            download = r.get("S-Download_href", "").strip()
-            if not (download and download.lower().startswith("http")):
-                download = _HTTP_RE.search(r.get("S-Download", "") or "")
-                download = download.group(0) if download else ""
+            download = _resolve_download(r, base_url)
             out.append(
                 {
                     "session": r.get("Session", ""),
