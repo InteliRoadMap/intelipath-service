@@ -171,6 +171,33 @@ def find_elective_links(soup: BeautifulSoup) -> list[str]:
     return _detail_ids(soup, _ELECTIVE_RE)
 
 
+def parse_combo_name(soup: BeautifulSoup) -> str:
+    """
+    The 'Combo Name' header on a Compo/Detail page, e.g.
+    "SE_COM10.2: Topic on Intensive Java_Chủ đề Java chuyên sâu_K19A".
+    """
+    for row in soup.find_all("tr"):
+        cells = row.find_all(["td", "th"])
+        if len(cells) >= 2 and _clean(cells[0].get_text()).lower().startswith("combo name"):
+            return _clean(cells[1].get_text())
+    return ""
+
+
+def split_combo_label(label: str) -> tuple[str, str]:
+    """
+    Split "SE_COM10.2: Topic on Intensive Java_..." into ("SE_COM10.2", "Topic on ...").
+
+    The code is what a student's record pins to; the name is only ever displayed. A
+    label without the colon has no code we can trust, so it stays unkeyed rather than
+    inventing one.
+    """
+    label = _clean(label)
+    if ":" not in label:
+        return "", label
+    code, name = label.split(":", 1)
+    return _clean(code), _clean(name)
+
+
 def parse_group_subjects(soup: BeautifulSoup) -> list[dict]:
     """Subjects listed on a Compo/Detail or Elective/Detail page.
 

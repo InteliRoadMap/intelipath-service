@@ -69,12 +69,18 @@ def scrape_syllabus(client: FlmClient, code: str, cur_id=None) -> list[dict]:
     return out
 
 
-def _merge_group(curriculum: dict, subjects: list[dict], *, elective: bool) -> None:
+def _merge_group(curriculum: dict, subjects: list[dict], *, elective: bool,
+                 combo_code: str = "", combo_name: str = "") -> None:
     """Fold combo/elective subject rows into the {CODE -> {...}} curriculum dict.
 
     The CurriculumDetails table is richer (credits/prerequisite), so it wins; combos
     and electives only add codes it didn't list and backfill a missing semester.
     Elective options are flagged so downstream can treat them as choose-one.
+
+    Combo subjects keep their combo tag. Without it every combo's subjects collapse
+    into one flat list, and a .NET student is shown the Java combo's courses: the
+    curriculum only reserves slots (SE_COM*1..*3) and the real subjects — HSF302 /
+    SBA301 / MSS301 for Intensive Java — live behind whichever combo was crawled.
     """
     for s in subjects:
         code = (s.get("code") or "").upper()
@@ -85,6 +91,10 @@ def _merge_group(curriculum: dict, subjects: list[dict], *, elective: bool) -> N
             if existing.get("semester") is None and s.get("semester") is not None:
                 existing["semester"] = s["semester"]
             existing.setdefault("name", s.get("name", ""))
+            # A trunk subject listed by CurriculumDetails stays trunk (combo_code
+            # ""), so a combo can never narrow who is shown a shared course.
+            existing.setdefault("combo_code", combo_code)
+            existing.setdefault("combo_name", combo_name)
         else:
             curriculum[code] = {
                 "name": s.get("name", ""),
@@ -92,6 +102,8 @@ def _merge_group(curriculum: dict, subjects: list[dict], *, elective: bool) -> N
                 "credits": None,
                 "prerequisite": "",
                 "elective": elective,
+                "combo_code": combo_code,
+                "combo_name": combo_name,
             }
 
 
@@ -116,13 +128,20 @@ def discover_curriculum(client: FlmClient, curid) -> dict[str, dict]:
             return
         for gid in ids:
             try:
-                subjects = P.parse_group_subjects(fetch_detail(gid))
+                page = fetch_detail(gid)
+                subjects = P.parse_group_subjects(page)
+                # Electives are choose-one options, not a named specialisation, so
+                # only combos carry a code a student's record can pin to.
+                code, name = ("", "") if elective else P.split_combo_label(P.parse_combo_name(page))
             except FlmAuthError:
                 raise
             except Exception as exc:  # noqa: BLE001 - one bad group shouldn't abort
                 log.warning("  %s %s failed: %s", label, gid, exc)
                 continue
-            _merge_group(curriculum, subjects, elective=elective)
+            if not elective and not code:
+                log.warning("  combo %s has no parsable code; its subjects stay untagged", gid)
+            _merge_group(curriculum, subjects, elective=elective,
+                         combo_code=code, combo_name=name)
 
     _collect(lambda: client.combo_list(curid), P.find_combo_links,
              lambda gid: client.combo_detail(gid, curid), "combo", False)

@@ -22,6 +22,7 @@ import argparse
 import csv
 import json
 import logging
+import re
 
 from bs4 import BeautifulSoup
 
@@ -91,26 +92,57 @@ def _clo_text(subject: dict) -> str:
     return "\n".join(f"- {c}" for c in clos if c)
 
 
-# Non-technical FPT subjects (foreign language, PE, ideology…) whose CLOs must never
-# map onto engineering skills — a Japanese course was landing on the "Java" node. Keyed
-# by the letter prefix of the subject code. They stay in the curriculum for term/credit
-# completeness; they just don't emit skill links.
-_NON_TECHNICAL_PREFIXES = (
-    "VOV",  # Vovinam (PE)
+# Subjects outside the major, keyed by the leading letters of the code. An FLM
+# curriculum mixes the degree's engineering courses with language, PE, ideology and
+# soft-skill requirements; this app is a technical roadmap, so they are dropped from the
+# subject set entirely rather than listed with nothing useful behind them.
+#
+# Maths (MAE/MAD/MAS) and the capstone (SEP) deliberately stay. They belong to the major
+# even though they map to no roadmap.sh skill — "has no skill link" is not the same as
+# "not part of the degree", and conflating the two would also throw out PRF192.
+_NON_MAJOR_PREFIXES = (
+    "PEN", "TRS", "ENT",                # English
     "JIS", "JIT", "JPD", "JLP", "JPN",  # Japanese
-    "GDQP", "MIL",  # national defence
-    "VIE",  # Vietnamese
+    "PHE", "VOV",                       # physical education (Vovinam is a PHE combo)
+    "TMI",                              # traditional musical instrument
+    "MLN", "VNR", "HCM",                # politics
+    "OTP", "SSL", "SSG",                # orientation / soft skills
+    "EXE",                              # entrepreneurship
+    "ENW",                              # academic writing
+    "OJT",                              # on-the-job training
+    "GDQP", "MIL",                      # national defence
+    "VIE",                              # Vietnamese
 )
+
+_ALPHA_PREFIX = re.compile(r"[A-Za-z]+")
+
+
+def is_major_subject(code: str) -> bool:
+    """
+    True for a real subject of the major that should appear in the app.
+
+    False for two different kinds of row:
+      - grouping placeholders (SE_COM*1, SE_COM*4_ELE): the curriculum reserves a slot,
+        the teachable subject lives behind the combo. Real FPT codes are alphanumeric.
+      - subjects outside the major (_NON_MAJOR_PREFIXES).
+    """
+    c = (code or "").strip()
+    if not c or "*" in c or "_" in c:
+        return False
+    m = _ALPHA_PREFIX.match(c)
+    if not m:
+        return False
+    return m.group(0).upper() not in _NON_MAJOR_PREFIXES
 
 
 def _is_technical(code: str) -> bool:
-    c = (code or "").strip()
-    # Combo / elective placeholders (SE_COM*1, SE_COM*4_ELE) are grouping rows from the
-    # curriculum, not teachable subjects — real FPT codes are alphanumeric (PRO192).
-    if not c or "*" in c or "_" in c:
-        return False
-    prefix = "".join(ch for ch in c if ch.isalpha()).upper()
-    return not any(prefix.startswith(p) for p in _NON_TECHNICAL_PREFIXES)
+    """Whether a subject's CLOs may map onto engineering skills.
+
+    Same predicate as membership: a Japanese course's CLOs were landing on the "Java"
+    node, and anything we exclude from the major has no business emitting skill links
+    either. Kept as a named call so the two intents stay readable at the call sites.
+    """
+    return is_major_subject(code)
 
 
 def build_coverage(flm: dict, catalog: list[dict], career: str | None) -> dict:
@@ -178,22 +210,35 @@ def curriculum_from_soup(soup) -> dict[str, dict]:
     credits, prerequisite}}. This is what lets a student say "I've finished term N"
     and have us infer the subjects behind it. Shared by the offline file loader and
     the admin live-sync job.
+
+    Non-major rows (English, Vovinam, Japanese, politics, soft skills…) and the combo
+    placeholders are filtered out here, so every downstream consumer sees the same
+    subject set instead of each re-deriving one.
     """
     def _int(value: str):
         value = (value or "").strip()
         return int(value) if value.isdigit() else None
 
     out: dict[str, dict] = {}
+    skipped = 0
     for r in P.parse_curriculum_subjects(soup):
         code = (r.get("SubjectCode") or r.get("Subject Code") or "").strip()
         if not code:
+            continue
+        if not is_major_subject(code):
+            skipped += 1
             continue
         out[code.upper()] = {
             "name": (r.get("Subject Name") or r.get("SubjectName") or "").strip(),
             "semester": _int(r.get("Semester", "")),
             "credits": _int(r.get("NoCredit") or r.get("Credits") or ""),
             "prerequisite": (r.get("PreRequisite") or r.get("Pre-Requisite") or "").strip(),
+            "combo_code": "",
+            "combo_name": "",
         }
+    if skipped:
+        log.info("Curriculum: kept %d major subjects, skipped %d (non-major or combo slots)",
+                 len(out), skipped)
     return out
 
 
@@ -218,6 +263,9 @@ def build_overlay(flm: dict, coverage: dict, curriculum: dict[str, dict]) -> dic
     matched_by_code = {s["code"]: s.get("matched", []) for s in coverage.get("subject_coverage", [])}
     flm_by_code = {s.get("code", ""): s for s in flm.get("subjects", []) if s.get("code")}
     all_codes = {c for c in flm_by_code} | {c for c in matched_by_code if c}
+    # A crawl driven by --prefixes (or an older flm_data.json) can still carry non-major
+    # codes; the overlay is the seed the backend trusts, so filter here too.
+    all_codes = {c for c in all_codes if is_major_subject(c)}
 
     subjects = []
     for code in sorted(all_codes):
@@ -234,6 +282,10 @@ def build_overlay(flm: dict, coverage: dict, curriculum: dict[str, dict]) -> dic
                 "credits": cur.get("credits"),
                 "prerequisite": cur.get("prerequisite", ""),
                 "description": meta.get("Description", ""),
+                # "" = trunk subject (every student on this curriculum); a code means the
+                # subject only belongs to that specialisation combo.
+                "combo_code": cur.get("combo_code", ""),
+                "combo_name": cur.get("combo_name", ""),
                 "skills": skills,
                 # CLOs are what the subject page actually shows a student; they were
                 # being computed for skill matching and then thrown away here.
