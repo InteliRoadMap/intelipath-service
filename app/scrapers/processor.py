@@ -138,6 +138,7 @@ def process_unprocessed_data(db: Session):
             recruitment_id=rec.recruitment_id,
             recruitment_infos=recruitment_infos,
             descriptions=descriptions,
+            posted_date=rec.posted_date,
             application_deadline=rec.application_deadline
         )
         db.add(processed_rec)

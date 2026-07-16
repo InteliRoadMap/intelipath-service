@@ -5,7 +5,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastmcp.utilities.lifespan import combine_lifespans
 
-from app.api import recruitment_routes
+from app.api import flm_routes, recruitment_routes
 from app.api.endpoints import extraction
 from app.mcp_server import mcp
 
@@ -31,6 +31,7 @@ app = FastAPI(
 
 app.include_router(extraction.router, prefix="/api", tags=["extraction"])
 app.include_router(recruitment_routes.router)
+app.include_router(flm_routes.router)
 app.mount("/mcp", mcp_app)
 
 

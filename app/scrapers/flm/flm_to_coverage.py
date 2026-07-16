@@ -23,6 +23,9 @@ import csv
 import json
 import logging
 
+from bs4 import BeautifulSoup
+
+from app.scrapers.flm import parsers as P
 from app.services.llm_service import complete_json, is_enabled
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -32,9 +35,10 @@ _SYS = (
     "You map university course learning outcomes (CLOs) to a FIXED catalog of "
     "professional IT skills. Given a course's CLOs and the allowed skill list, "
     "return ONLY the catalog skills the course genuinely teaches, using the exact "
-    "names from the list. Also list concrete extra technical skills the course "
-    "clearly teaches that are NOT in the catalog. Never invent catalog names, and "
-    "do not include soft/administrative skills.\n"
+    "names from the list. For `extra`, list AT MOST 5 concrete, widely-recognised "
+    "technologies or tools the course clearly teaches that are NOT in the catalog "
+    "(e.g. a named language, framework or protocol) — never generic topics, never "
+    "soft/administrative skills, and never invent catalog names.\n"
     'Respond ONLY as JSON: {"matched": ["Skill A", ...], "extra": ["X", ...]}.'
 )
 
@@ -87,6 +91,28 @@ def _clo_text(subject: dict) -> str:
     return "\n".join(f"- {c}" for c in clos if c)
 
 
+# Non-technical FPT subjects (foreign language, PE, ideology…) whose CLOs must never
+# map onto engineering skills — a Japanese course was landing on the "Java" node. Keyed
+# by the letter prefix of the subject code. They stay in the curriculum for term/credit
+# completeness; they just don't emit skill links.
+_NON_TECHNICAL_PREFIXES = (
+    "VOV",  # Vovinam (PE)
+    "JIS", "JIT", "JPD", "JLP", "JPN",  # Japanese
+    "GDQP", "MIL",  # national defence
+    "VIE",  # Vietnamese
+)
+
+
+def _is_technical(code: str) -> bool:
+    c = (code or "").strip()
+    # Combo / elective placeholders (SE_COM*1, SE_COM*4_ELE) are grouping rows from the
+    # curriculum, not teachable subjects — real FPT codes are alphanumeric (PRO192).
+    if not c or "*" in c or "_" in c:
+        return False
+    prefix = "".join(ch for ch in c if ch.isalpha()).upper()
+    return not any(prefix.startswith(p) for p in _NON_TECHNICAL_PREFIXES)
+
+
 def build_coverage(flm: dict, catalog: list[dict], career: str | None) -> dict:
     names = [c["name"] for c in catalog]
     use_llm = is_enabled()
@@ -100,7 +126,9 @@ def build_coverage(flm: dict, catalog: list[dict], career: str | None) -> dict:
     for s in flm.get("subjects", []):
         code = s.get("code", "")
         clo_text = _clo_text(s)
-        if not clo_text:
+        if not _is_technical(code):
+            matched, extra = [], []  # language/PE/ideology → no skill links
+        elif not clo_text:
             matched, extra = [], []
         else:
             matched = extra = None
@@ -144,12 +172,87 @@ def build_coverage(flm: dict, catalog: list[dict], career: str | None) -> dict:
     }
 
 
+def curriculum_from_soup(soup) -> dict[str, dict]:
+    """
+    Parse a CurriculumDetails page (already fetched) into {CODE -> {name, semester,
+    credits, prerequisite}}. This is what lets a student say "I've finished term N"
+    and have us infer the subjects behind it. Shared by the offline file loader and
+    the admin live-sync job.
+    """
+    def _int(value: str):
+        value = (value or "").strip()
+        return int(value) if value.isdigit() else None
+
+    out: dict[str, dict] = {}
+    for r in P.parse_curriculum_subjects(soup):
+        code = (r.get("SubjectCode") or r.get("Subject Code") or "").strip()
+        if not code:
+            continue
+        out[code.upper()] = {
+            "name": (r.get("Subject Name") or r.get("SubjectName") or "").strip(),
+            "semester": _int(r.get("Semester", "")),
+            "credits": _int(r.get("NoCredit") or r.get("Credits") or ""),
+            "prerequisite": (r.get("PreRequisite") or r.get("Pre-Requisite") or "").strip(),
+        }
+    return out
+
+
+def load_curriculum(path: str) -> dict[str, dict]:
+    """Offline variant of curriculum_from_soup: reads a dumped CurriculumDetails HTML file."""
+    with open(path, encoding="utf-8") as f:
+        return curriculum_from_soup(BeautifulSoup(f.read(), "html.parser"))
+
+
+def build_overlay(flm: dict, coverage: dict, curriculum: dict[str, dict]) -> dict:
+    """
+    Merge coverage (skill<->course) with the curriculum (semester/name/credits) and the
+    scraped syllabus (materials/sessions) into a single per-subject overlay the backend
+    seeds directly. The subject set is the *crawled* subjects (the ones we actually have
+    syllabi/skills for); the curriculum only enriches semester/name/credits where the
+    code matches, so a mismatched curriculum (e.g. a different track) never injects noise.
+    """
+    matched_by_code = {s["code"]: s.get("matched", []) for s in coverage.get("subject_coverage", [])}
+    flm_by_code = {s.get("code", ""): s for s in flm.get("subjects", []) if s.get("code")}
+    all_codes = {c for c in flm_by_code} | {c for c in matched_by_code if c}
+
+    subjects = []
+    for code in sorted(all_codes):
+        cur = curriculum.get(code.upper(), {})
+        flm_s = flm_by_code.get(code, {})
+        syl = (flm_s.get("syllabus") or [{}])[0]
+        meta = syl.get("meta", {})
+        skills = matched_by_code.get(code, [])
+        subjects.append(
+            {
+                "code": code,
+                "name": cur.get("name") or meta.get("Subject Name") or code,
+                "semester": cur.get("semester"),
+                "credits": cur.get("credits"),
+                "prerequisite": cur.get("prerequisite", ""),
+                "description": meta.get("Description", ""),
+                "skills": skills,
+                "materials": syl.get("materials", []),
+                "sessions": syl.get("sessions", []),
+            }
+        )
+
+    return {
+        "career_filter": coverage.get("career_filter", "ALL"),
+        "summary": {**coverage.get("summary", {}), "subjects": len(subjects)},
+        "skill_coverage": coverage.get("skill_coverage", {}),
+        "gap": coverage.get("gap", []),
+        "subjects": subjects,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Map FLM course CLOs onto the roadmap.sh skill catalog")
     ap.add_argument("--flm", default="flm_se.json", help="crawl output from the FLM scraper")
     ap.add_argument("--catalog", required=True, help="path to SkillDataTemplate.csv (roadmap.sh skills)")
     ap.add_argument("--career", help="restrict the gap report to one career (e.g. Backend, Frontend)")
+    ap.add_argument("--curriculum-html", help="dumped CurriculumDetails HTML for semester/credits (offline)")
     ap.add_argument("--out", default="flm_coverage.json")
+    ap.add_argument("--overlay", help="also write the merged subject overlay (e.g. flm_overlay.json)")
     args = ap.parse_args()
 
     with open(args.flm, encoding="utf-8") as f:
@@ -167,6 +270,16 @@ def main() -> None:
         result["career_filter"], su["catalog_skills"], su["covered"], su["gap"],
         su["extra_not_in_catalog"], args.out,
     )
+
+    if args.overlay:
+        curriculum = load_curriculum(args.curriculum_html) if args.curriculum_html else {}
+        overlay = build_overlay(flm, result, curriculum)
+        with open(args.overlay, "w", encoding="utf-8") as f:
+            json.dump(overlay, f, ensure_ascii=False, indent=2)
+        log.info(
+            "overlay: %d subjects (%d from curriculum) -> %s",
+            len(overlay["subjects"]), len(curriculum), args.overlay,
+        )
 
 
 if __name__ == "__main__":

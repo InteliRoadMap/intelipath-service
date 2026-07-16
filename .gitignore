@@ -50,3 +50,9 @@ coverage.xml
 htmlcov/
 
 *out
+# FLM scraper working artifacts (regenerated via CLI or the admin sync; the
+# backend seeds from intelipath-backend/data/flm_overlay.json instead)
+flm_se.json
+flm_coverage.json
+flm_overlay.json
+debug/

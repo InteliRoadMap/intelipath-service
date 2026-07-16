@@ -12,6 +12,8 @@ from bs4 import BeautifulSoup, Tag
 
 _SYL_RE = re.compile(r"SyllabusDetails(?:\.aspx)?\?sylID=(\d+)", re.I)
 _CUR_RE = re.compile(r"CurriculumDetails(?:\.aspx)?\?curid=(\d+)", re.I)
+_COMBO_RE = re.compile(r"/Compo/Detail/(\d+)", re.I)
+_ELECTIVE_RE = re.compile(r"/Elective/Detail/(\d+)", re.I)
 
 
 def _clean(text: str) -> str:
@@ -60,6 +62,65 @@ def find_curriculum_links(soup: BeautifulSoup) -> list[dict]:
         cid = _CUR_RE.search(a["href"]).group(1)
         seen.setdefault(cid, {"curid": cid, "text": _clean(a.get_text())})
     return list(seen.values())
+
+
+def _content(soup: BeautifulSoup) -> Tag:
+    """The main content region, so link scans skip the (id-heavy) sidebar nav."""
+    return soup.find(id="content") or soup
+
+
+def _detail_ids(soup: BeautifulSoup, pattern: re.Pattern) -> list[str]:
+    seen: list[str] = []
+    for a in _content(soup).find_all("a", href=True):
+        m = pattern.search(a["href"])
+        if m and m.group(1) not in seen:
+            seen.append(m.group(1))
+    return seen
+
+
+def find_combo_links(soup: BeautifulSoup) -> list[str]:
+    """Combo ids from a Compo/ViewComBo list page -> /Compo/Detail/{id}."""
+    return _detail_ids(soup, _COMBO_RE)
+
+
+def find_elective_links(soup: BeautifulSoup) -> list[str]:
+    """Elective-group ids from an Elective/ViewElective list page -> /Elective/Detail/{id}."""
+    return _detail_ids(soup, _ELECTIVE_RE)
+
+
+def parse_group_subjects(soup: BeautifulSoup) -> list[dict]:
+    """Subjects listed on a Compo/Detail or Elective/Detail page.
+
+    Both render a `table-infomation` table with a `Subject Code` column (combos also
+    carry `Semester`; electives don't). Returns [{code, name, semester, note}].
+    """
+    def _int(v: str):
+        v = (v or "").strip()
+        return int(v) if v.isdigit() else None
+
+    for t in soup.find_all("table"):
+        recs = table_records(t)
+        if not recs:
+            continue
+        keys = " ".join(recs[0].keys()).lower()
+        if "subject code" not in keys:
+            continue
+        out = []
+        for r in recs:
+            code = (r.get("Subject Code") or "").strip().upper()
+            if not code:
+                continue
+            out.append(
+                {
+                    "code": code,
+                    "name": (r.get("Subject Name") or "").strip(),
+                    "semester": _int(r.get("Semester", "")),
+                    "note": (r.get("Note") or "").strip(),
+                }
+            )
+        if out:
+            return out
+    return []
 
 
 def _pick_table(soup: BeautifulSoup, keywords: tuple[str, ...]) -> list[dict]:
@@ -138,6 +199,109 @@ def parse_syllabus_meta(soup: BeautifulSoup) -> dict:
         if nxt:
             meta[m.group(1).strip()] = _clean(nxt.get_text())
     return meta
+
+
+_HTTP_RE = re.compile(r"https?://[^\s'\"<>]+", re.I)
+
+
+def _first_url_in_row(r: dict, prefer: tuple[str, ...] = ()) -> str:
+    """Lift the first URL in a record: prefer named columns, then any link, then any
+    http-looking cell text. FLM stores online-material links (Coursera, YouTube, …)
+    in the *Note* column, not as a proper <a>, so a text scan is required."""
+    for col in prefer:
+        href = r.get(col + "_href", "").strip()
+        if href:
+            return href
+        m = _HTTP_RE.search(r.get(col, ""))
+        if m:
+            return m.group(0)
+    for k, v in r.items():
+        if k.endswith("_href") and v.strip():
+            return v.strip()
+    for k, v in r.items():
+        if k.endswith("_href"):
+            continue
+        m = _HTTP_RE.search(v or "")
+        if m:
+            return m.group(0)
+    return ""
+
+
+def parse_materials(soup: BeautifulSoup) -> list[dict]:
+    """
+    Learning materials (textbooks / online references) from a SyllabusDetails page.
+
+    The materials table is identified by its columns (MaterialDescription + Author).
+    Online materials (Coursera specializations, YouTube, …) carry their link in the
+    *Note* column as plain text, so we scan the whole row for a URL and expose it as
+    `url` for the frontend to open directly.
+    """
+    for t in soup.find_all("table"):
+        recs = table_records(t)
+        if not recs:
+            continue
+        keys = " ".join(recs[0].keys()).lower()
+        if "material" not in keys or "author" not in keys:
+            continue
+        out = []
+        for r in recs:
+            desc = r.get("MaterialDescription", "").strip()
+            url = _first_url_in_row(r, prefer=("MaterialDescription", "Note"))
+            if not (desc or url):
+                continue
+            online = (
+                bool(url)
+                or r.get("IsOnline", "").strip().lower() in ("true", "1", "yes", "x")
+            )
+            out.append(
+                {
+                    "description": desc,
+                    "author": r.get("Author", ""),
+                    "publisher": r.get("Publisher", ""),
+                    "isbn": r.get("ISBN", ""),
+                    "url": url,
+                    "note": r.get("Note", ""),
+                    "online": online,
+                    "main": r.get("IsMainMaterial", "").strip().lower() in ("true", "1", "yes", "x"),
+                }
+            )
+        return out
+    return []
+
+
+def parse_sessions(soup: BeautifulSoup) -> list[dict]:
+    """
+    Session-by-session schedule from a SyllabusDetails page — the concrete lessons.
+
+    Identified by a table that has both a Session and a Topic column. Each row keeps
+    the topic, the LO it maps to, student materials and any download link.
+    """
+    for t in soup.find_all("table"):
+        recs = table_records(t)
+        if not recs:
+            continue
+        keys = [k.lower() for k in recs[0].keys()]
+        if not (any(k == "session" for k in keys) and any("topic" in k for k in keys)):
+            continue
+        out = []
+        for r in recs:
+            download = r.get("S-Download_href", "").strip()
+            if not (download and download.lower().startswith("http")):
+                download = _HTTP_RE.search(r.get("S-Download", "") or "")
+                download = download.group(0) if download else ""
+            out.append(
+                {
+                    "session": r.get("Session", ""),
+                    "topic": r.get("Topic", ""),
+                    "lo": r.get("LO", ""),
+                    "materials": r.get("Student Materials", ""),
+                    "download": download,
+                    "url": _first_url_in_row(r, prefer=("URLs", "URL")),
+                    "tasks": r.get("Student's Tasks", ""),
+                }
+            )
+        return out
+    return []
 
 
 def parse_prerequisites(soup: BeautifulSoup) -> list[dict]:

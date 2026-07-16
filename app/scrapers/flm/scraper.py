@@ -23,7 +23,7 @@ import pathlib
 import sys
 
 from app.scrapers.flm import parsers as P
-from app.scrapers.flm.client import FlmAuthError, FlmClient
+from app.scrapers.flm.client import FlmAuthError, FlmClient, FlmDataError
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("flm")
@@ -42,9 +42,9 @@ def _print(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2))
 
 
-def scrape_syllabus(client: FlmClient, code: str) -> list[dict]:
+def scrape_syllabus(client: FlmClient, code: str, cur_id=None) -> list[dict]:
     """Search a subject code, then pull each matching syllabus (meta + CLOs)."""
-    results = client.search_syllabus(code)
+    results = client.search_syllabus(code, cur_id)
     _dump(f"syl_search_{code}", results)
     out = []
     for link in P.find_syllabus_links(results):
@@ -55,9 +55,73 @@ def scrape_syllabus(client: FlmClient, code: str) -> list[dict]:
                 "sylID": link["sylID"],
                 "meta": P.parse_syllabus_meta(page),
                 "clos": P.parse_clos(page),
+                "materials": P.parse_materials(page),
+                "sessions": P.parse_sessions(page),
             }
         )
     return out
+
+
+def _merge_group(curriculum: dict, subjects: list[dict], *, elective: bool) -> None:
+    """Fold combo/elective subject rows into the {CODE -> {...}} curriculum dict.
+
+    The CurriculumDetails table is richer (credits/prerequisite), so it wins; combos
+    and electives only add codes it didn't list and backfill a missing semester.
+    Elective options are flagged so downstream can treat them as choose-one.
+    """
+    for s in subjects:
+        code = (s.get("code") or "").upper()
+        if not code:
+            continue
+        existing = curriculum.get(code)
+        if existing:
+            if existing.get("semester") is None and s.get("semester") is not None:
+                existing["semester"] = s["semester"]
+            existing.setdefault("name", s.get("name", ""))
+        else:
+            curriculum[code] = {
+                "name": s.get("name", ""),
+                "semester": s.get("semester"),
+                "credits": None,
+                "prerequisite": "",
+                "elective": elective,
+            }
+
+
+def discover_curriculum(client: FlmClient, curid) -> dict[str, dict]:
+    """Every subject in a curriculum via the combo/elective flow — no prefix guessing.
+
+    Unions the CurriculumDetails subjects with all combo (Compo/Detail) and elective
+    (Elective/Detail) subjects. A single unreachable group is logged and skipped, not
+    fatal. Returns {CODE_UPPER -> {name, semester, credits, prerequisite, [elective]}}.
+    """
+    from app.scrapers.flm.flm_to_coverage import curriculum_from_soup
+
+    curriculum = curriculum_from_soup(client.curriculum_details(curid))
+
+    def _collect(list_page, find_links, fetch_detail, label, elective):
+        try:
+            ids = find_links(list_page())
+        except FlmAuthError:
+            raise  # a dead cookie is fatal — don't mask it as an empty group
+        except Exception as exc:  # noqa: BLE001 - a missing/renamed list page isn't fatal
+            log.warning("%s list failed: %s", label, exc)
+            return
+        for gid in ids:
+            try:
+                subjects = P.parse_group_subjects(fetch_detail(gid))
+            except FlmAuthError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one bad group shouldn't abort
+                log.warning("  %s %s failed: %s", label, gid, exc)
+                continue
+            _merge_group(curriculum, subjects, elective=elective)
+
+    _collect(lambda: client.combo_list(curid), P.find_combo_links,
+             lambda gid: client.combo_detail(gid, curid), "combo", False)
+    _collect(lambda: client.elective_list(curid), P.find_elective_links,
+             lambda gid: client.elective_detail(gid, curid), "elective", True)
+    return curriculum
 
 
 def cmd_codes(client: FlmClient, args) -> None:
@@ -94,12 +158,17 @@ def cmd_crawl(client: FlmClient, args) -> None:
     if args.codes:
         codes = sorted({c.strip() for c in args.codes.split(",") if c.strip()})
         log.info("Crawling %d explicit subject codes", len(codes))
+    elif args.curid:
+        curriculum = discover_curriculum(client, args.curid)
+        codes = sorted(curriculum)
+        log.info("Discovered %d subjects from curriculum %s (combos + electives)",
+                 len(codes), args.curid)
     elif args.prefixes:
         prefixes = [p.strip() for p in args.prefixes.split(",") if p.strip()]
         codes = sorted({c for p in prefixes for c in client.subject_codes(p)})
         log.info("Discovered %d subject codes from prefixes %s", len(codes), prefixes)
     else:
-        log.error("Pass --codes or --prefixes")
+        log.error("Pass --codes, --curid or --prefixes")
         return
 
     data = {"subjects": []}
@@ -107,7 +176,7 @@ def cmd_crawl(client: FlmClient, args) -> None:
         try:
             entry = {
                 "code": code,
-                "syllabus": scrape_syllabus(client, code),
+                "syllabus": scrape_syllabus(client, code, args.curid),
                 "prerequisites": P.parse_prerequisites(client.search_prerequisites(code)),
             }
             data["subjects"].append(entry)
@@ -149,7 +218,8 @@ def main() -> None:
     p.add_argument("--code", required=True)
     p = sub.add_parser("crawl", parents=[common], help="crawl syllabi + prerequisites for many subjects")
     p.add_argument("--codes", help="explicit subject codes, comma-separated (e.g. PRO192,CSD201,PRJ301)")
-    p.add_argument("--prefixes", help="OR discover by prefix via autocomplete (e.g. SWE,PRO,PRJ)")
+    p.add_argument("--curid", help="OR discover every subject in a curriculum (combos + electives)")
+    p.add_argument("--prefixes", help="OR discover by prefix via autocomplete (legacy fallback)")
     p.add_argument("--out", default="flm_data.json")
 
     args = ap.parse_args()

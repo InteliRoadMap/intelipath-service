@@ -31,6 +31,7 @@ class Recruitment(Base):
     salary = Column(String(255))
     location = Column(String(255))
     experience = Column(String(255))
+    posted_date = Column(Date)
     application_deadline = Column(Date)
     tags = Column(JSONB)
     descriptions = Column(JSONB)
@@ -43,6 +44,7 @@ class ProcessedRecruitment(Base):
     recruitment_id = Column(String(255), ForeignKey("recruitments.recruitment_id", onupdate="CASCADE", ondelete="CASCADE"), primary_key=True)
     recruitment_infos = Column(JSONB)
     descriptions = Column(JSONB)
+    posted_date = Column(Date)
     application_deadline = Column(Date)
 
 class RecruitmentPost(Base):
