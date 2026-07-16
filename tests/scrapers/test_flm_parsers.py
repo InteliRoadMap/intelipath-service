@@ -172,3 +172,43 @@ class TestFindSyllabusLinks:
         links = P.find_syllabus_links(_soup(html))
 
         assert links[0]["sylID"] == "9001"
+
+
+# A real DBI/Data-Science row: three references crammed into one href, separated by an
+# encoded "; ". Resolved whole it becomes a valid-looking FLM link to an HTML page.
+MULTI_LINK_HTML = """
+<table id="gvSchedule">
+  <tr><th>Session</th><th>Topic</th><th>S-Download</th></tr>
+  <tr><td>1</td><td>Data visualization</td>
+      <td><a href="~amidi/teaching/data-science-tools/study-guide/data-visualization-with-python%20;%20https:/colab.research.google.com/%20;%20https:/www.kaggle.com/code">links</a></td></tr>
+  <tr><td>2</td><td>Real file</td>
+      <td><a href="../../../download/12674/S/1_PRJ301.zip">PRJ301</a></td></tr>
+  <tr><td>3</td><td>Handler-style file</td>
+      <td><a href="/file/download?scheduleId=371144">HSF302</a></td></tr>
+</table>
+"""
+
+
+class TestDownloadLinkHygiene:
+    def test_page_link_is_not_taken_as_a_file(self):
+        sessions = P.parse_sessions(_soup(MULTI_LINK_HTML), SYLLABUS_URL)
+
+        # Would otherwise mirror an HTML page and offer it as course material.
+        assert sessions[0]["download"] == ""
+
+    def test_static_file_link_still_resolves(self):
+        sessions = P.parse_sessions(_soup(MULTI_LINK_HTML), SYLLABUS_URL)
+
+        assert sessions[1]["download"] == "https://flm.fpt.edu.vn/download/12674/S/1_PRJ301.zip"
+
+    def test_handler_style_link_is_kept(self):
+        # FLM's other shape. It currently 500s server-side, but that is FLM's problem to
+        # fix — dropping it here would hide the file forever once they do.
+        sessions = P.parse_sessions(_soup(MULTI_LINK_HTML), SYLLABUS_URL)
+
+        assert sessions[2]["download"] == "https://flm.fpt.edu.vn/file/download?scheduleId=371144"
+
+    def test_multi_link_href_keeps_only_the_first(self):
+        assert P._first_link("a.zip%20;%20b.zip") == "a.zip"
+        assert P._first_link("a.zip; b.zip") == "a.zip"
+        assert P._first_link("plain.zip") == "plain.zip"

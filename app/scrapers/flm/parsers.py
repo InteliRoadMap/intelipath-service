@@ -18,7 +18,7 @@ Run the scraper with `--dump <dir>` to save raw HTML when tuning selectors.
 """
 import logging
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
@@ -379,28 +379,66 @@ def parse_materials(soup: BeautifulSoup) -> list[dict]:
     return []
 
 
+def _first_link(href: str) -> str:
+    """
+    The first URL out of an href, which is not always just one.
+
+    Some syllabi paste several references into a single anchor separated by "; " (usually
+    already percent-encoded as %20;%20). Left whole, the lot gets resolved into one
+    nonsense URL — `~amidi/teaching/...%20;%20https:/colab...` became a valid-looking
+    flm.fpt.edu.vn link that serves an HTML page.
+    """
+    for sep in ("%20;%20", "%20;", "; ", ";", " "):
+        if sep in href:
+            href = href.split(sep, 1)[0]
+    return href.strip()
+
+
+def _looks_like_download(url: str) -> bool:
+    """
+    Whether a resolved URL actually addresses a file.
+
+    FLM serves materials two ways — a static path (`/download/12674/S/1_PRJ301.zip`) and
+    a handler (`/file/download?scheduleId=371144`) — and both say "download". A syllabus
+    link that resolves to a page instead is a reference, not this session's file; storing
+    it would have us mirror HTML and offer it as course material.
+    """
+    return "download" in urlparse(url).path.lower()
+
+
 def _resolve_download(r: dict, base_url: str) -> str:
     """
     Absolute URL for a session's S-Download link, or "".
 
     FLM writes these hrefs *relative to the syllabus page*
     (`../../../download/12674/S/1_PRJ301.zip`), so they must be resolved against the
-    page URL. Two traps live here:
+    page URL. Three traps live here:
       - The id in the path (12674) is NOT the sylID of the page (13165). The href is
         the only source of it, so it can never be reconstructed from the sylID.
       - Requiring the href to start with "http" drops every real link, silently
         leaving the overlay with zero downloadable material.
+      - An href may hold several links, or point at a page rather than a file.
     """
-    href = (r.get("S-Download_href") or "").strip()
-    if href:
-        if href.lower().startswith("http"):
-            return href
-        if base_url:
-            return urljoin(base_url, href)
+    raw = (r.get("S-Download_href") or "").strip()
+    if not raw:
+        m = _HTTP_RE.search(r.get("S-Download", "") or "")
+        raw = m.group(0) if m else ""
+    if not raw:
+        return ""
+
+    href = _first_link(raw)
+    if href.lower().startswith("http"):
+        resolved = href
+    elif base_url:
+        resolved = urljoin(base_url, href)
+    else:
         log.warning("Dropping relative S-Download href %r: parse_sessions got no base_url", href)
         return ""
-    m = _HTTP_RE.search(r.get("S-Download", "") or "")
-    return m.group(0) if m else ""
+
+    if not _looks_like_download(resolved):
+        log.warning("Ignoring S-Download %r: resolves to a page, not a file", resolved[:120])
+        return ""
+    return resolved
 
 
 def parse_sessions(soup: BeautifulSoup, base_url: str = "") -> list[dict]:
