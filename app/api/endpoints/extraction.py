@@ -27,28 +27,78 @@ async def extract_content(request: ExtractRequest):
         logger.error(f"MarkItDown error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error parsing file: {str(e)}")
 
+# What a job post might say, mapped to the one name the backend's skill catalog uses.
+#
+# Every name emitted here is looked up in that catalog, and anything unrecognised is
+# inserted as a brand new skill. So a spelling that only exists here does not fail
+# loudly — it silently forks the catalog. "ReactJS" and "React", "HTML" and "HTML5",
+# "Go" and "Golang" are the same skill to a reader and two unrelated rows to a join,
+# which is how the catalog reached 300 entries with 138 of them on no roadmap at all.
+#
+# Keys are what a posting writes; values are the catalog spelling. Keep the values in
+# step with the `skills` table.
+SKILL_ALIASES = {
+    "ReactJS": "React",
+    "React.js": "React",
+    "Vue.js": "Vue",
+    "VueJS": "Vue",
+    "NodeJS": "Node.js",
+    "Node": "Node.js",
+    "Golang": "Go",
+    "HTML": "HTML5",
+    "HTML5": "HTML5",
+    "CSS": "CSS3",
+    "CSS3": "CSS3",
+    "REST API": "REST",
+    "RESTful": "REST",
+    "Postgres": "PostgreSQL",
+    "K8s": "Kubernetes",
+}
+
 COMMON_SKILLS = [
-    "ReactJS", "Vue", "Angular", "NodeJS", "Spring Boot", "Java", "Python", 
-    "Django", "Flask", "C#", ".NET", "PHP", "Laravel", "Ruby", "Rails", 
-    "Go", "Golang", "Rust", "C++", "C", "TypeScript", "JavaScript", 
-    "HTML", "CSS", "SQL", "MySQL", "PostgreSQL", "MongoDB", "NoSQL", 
-    "Docker", "Kubernetes", "AWS", "Azure", "GCP", "Linux", "Git", 
-    "REST API", "GraphQL", "Microservices", "Machine Learning", "AI", 
-    "Data Science", "DevOps", "CI/CD", "Agile", "Scrum"
+    "React", "Vue", "Angular", "Node.js", "Spring Boot", "Java", "Python",
+    "Django", "Flask", "C#", ".NET", "PHP", "Laravel", "Ruby", "Rails",
+    "Go", "Rust", "C++", "C", "TypeScript", "JavaScript",
+    "HTML5", "CSS3", "SQL", "MySQL", "PostgreSQL", "MongoDB", "NoSQL",
+    "Docker", "Kubernetes", "AWS", "Azure", "GCP", "Linux", "Git",
+    "REST", "GraphQL", "Microservices", "Machine Learning", "AI",
+    "Data Science", "DevOps", "CI/CD", "Agile", "Scrum",
 ]
 
-# Pre-compile the keyword patterns once (used as the fallback when AI is off).
-_SKILL_PATTERNS = {
-    skill: re.compile(rf"(?<![a-zA-Z0-9]){re.escape(skill)}(?![a-zA-Z0-9])", re.IGNORECASE)
-    for skill in COMMON_SKILLS
-}
+# Search for every spelling, report the canonical one. Sorted longest-first so
+# "Node.js" is tried before "Node" and the specific alias wins.
+_SEARCH_TERMS = sorted(
+    {term: SKILL_ALIASES.get(term, term) for term in COMMON_SKILLS + list(SKILL_ALIASES)}.items(),
+    key=lambda item: len(item[0]),
+    reverse=True,
+)
+
+_SKILL_PATTERNS = [
+    (canonical, re.compile(rf"(?<![a-zA-Z0-9]){re.escape(term)}(?![a-zA-Z0-9])", re.IGNORECASE))
+    for term, canonical in _SEARCH_TERMS
+]
+
+
+def canonical_skill(name: str) -> str:
+    """The catalog spelling for a skill name, whoever produced it."""
+    if not name:
+        return name
+    trimmed = name.strip()
+    for term, canonical in _SEARCH_TERMS:
+        if term.lower() == trimmed.lower():
+            return canonical
+    return trimmed
 
 
 def _regex_extract(desc: str) -> List[str]:
-    """Fallback: keyword matching against the fixed COMMON_SKILLS list."""
+    """Fallback: keyword matching when the LLM is off or fails."""
     if not desc:
         return []
-    return [skill for skill, pattern in _SKILL_PATTERNS.items() if pattern.search(desc)]
+    found = []
+    for canonical, pattern in _SKILL_PATTERNS:
+        if canonical not in found and pattern.search(desc):
+            found.append(canonical)
+    return found
 
 
 def _extract_one(desc: str) -> List[str]:
@@ -58,7 +108,14 @@ def _extract_one(desc: str) -> List[str]:
     if llm_service.is_enabled():
         ai_skills = llm_service.extract_skills(desc)
         if ai_skills is not None:
-            return ai_skills
+            # The LLM writes whatever the posting called it. Canonicalise here too, or
+            # turning AI on quietly forks the catalog the same way the old list did.
+            seen = []
+            for skill in ai_skills:
+                canonical = canonical_skill(skill)
+                if canonical and canonical not in seen:
+                    seen.append(canonical)
+            return seen
     return _regex_extract(desc)
 
 
