@@ -6,6 +6,7 @@ from app.scrapers.parsers.topcv_parser import parse_topcv_jobs
 from app.scrapers.parsers.itviec_parser import parse_itviec_jobs
 from app.scrapers.engines.curl_engine import BlockedIpException
 from app.scrapers.processor import process_unprocessed_data
+from app.scrapers import scrape_job
 from app.db.database import get_db, engine
 from app.db.models import Base, ProcessedCompany, ProcessedRecruitment, RecruitmentPost
 
@@ -96,3 +97,46 @@ def start_itviec_scrape(limit: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=502, detail=_blocked_detail("ITviec", exc)) from exc
 
     return _process_and_collect(db)
+
+
+_PARSERS = {"topcv": parse_topcv_jobs, "itviec": parse_itviec_jobs}
+
+
+@router.post(
+    "/jobs/{source}/{limit}",
+    status_code=202,
+    summary="Start a scrape in the background",
+    description=(
+        "Queues a scrape and returns a job id to poll. Prefer this over the synchronous "
+        "`/scrape/...` routes for anything but a small limit: a large scrape runs for many "
+        "minutes and a single blocking request loses the whole result when the caller's read "
+        "timeout expires first."
+    ),
+)
+def start_scrape_job(source: str, limit: int):
+    parser = _PARSERS.get(source.strip().lower())
+    if parser is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown source '{source}'. Use one of: {', '.join(sorted(_PARSERS))}.",
+        )
+    _validate_limit(limit)
+    job_id = scrape_job.start_job(source.strip().lower(), limit, parser, _process_and_collect)
+    return {"jobId": job_id}
+
+
+@router.get("/jobs/{job_id}", summary="Poll a scrape job")
+def get_scrape_job(job_id: str):
+    job = scrape_job.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown job id.")
+    return {
+        "jobId": job_id,
+        "source": job["source"],
+        "state": job["state"],
+        "phase": job["phase"],
+        "message": job["message"],
+        "error": job["error"],
+        # Only the terminal "done" state carries the (large) scraped payload.
+        "result": job["result"] if job["state"] == "done" else None,
+    }
