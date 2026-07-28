@@ -79,6 +79,12 @@ def _max_page(doc: BeautifulSoup) -> int:
     return max(nums) if nums else 1
 
 
+# A unit spelled out, or a magnitude suffix stuck to a digit ("50.000.000đ", "30M",
+# "20tr"). Either means the employer wrote the figure in a currency they had in mind.
+_UNIT_WORDS = ("usd", "$", "vnd", "vnđ", "đồng", "triệu", "million")
+_DIGIT_UNIT = re.compile(r"\d\s*(đ|tr|m)\b", re.IGNORECASE)
+
+
 def _parse_salary(base_salary: dict | None) -> str:
     if not isinstance(base_salary, dict):
         return "N/A"
@@ -89,12 +95,20 @@ def _parse_salary(base_salary: dict | None) -> str:
         return "N/A"
     amount = str(amount).strip()
     # ITviec hides salary from anonymous viewers, returning placeholder text like
-    # "You'll love it" / "Thỏa thuận theo năng lực". Only append the currency when
-    # the amount is numeric AND doesn't already carry the currency (the value often
-    # comes as "500 - 1,100 USD" already) — otherwise it reads "... USD USD".
+    # "You'll love it" / "Thỏa thuận theo năng lực", so a currency only ever qualifies
+    # an amount that actually has digits.
+    #
+    # Beyond that the rule is deliberately narrow: append only to a figure that carries
+    # no unit and no magnitude of its own. The `currency` field is not trustworthy on its
+    # own — it has been seen reading USD next to amounts written "50.000.000đ" and
+    # "30M - UP TO 50M", both plainly dong. Stamping those produced records that
+    # contradict themselves and, read back, priced a 30-50 million role in dollars.
+    # Where the two disagree the amount is what a human typed, so it wins; the currency
+    # is added only where there is otherwise no unit at all, e.g. a bare "500 - 1,100".
     has_number = any(ch.isdigit() for ch in amount)
-    already_has_ccy = currency and currency.lower() in amount.lower()
-    if currency and has_number and not already_has_ccy:
+    lowered = amount.lower()
+    self_describing = any(word in lowered for word in _UNIT_WORDS) or bool(_DIGIT_UNIT.search(lowered))
+    if currency and has_number and not self_describing:
         return f"{amount} {currency}".strip()
     return amount
 
