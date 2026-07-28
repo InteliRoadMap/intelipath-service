@@ -7,7 +7,10 @@ class Settings(BaseSettings):
     itviec_target: str = "https://itviec.com/it-jobs"
     linkedin_target: str = "https://vn.linkedin.com/jobs"
     service_api_key: str = ""
-    max_scrape_limit: int = 50
+    # Ceiling for a single scrape request. The backend's SCRAPER_LIMIT must stay at or
+    # below this: a larger value is rejected outright with a 400, so the scrape fails
+    # completely rather than quietly stopping at the cap. Raise both together.
+    max_scrape_limit: int = 200
 
     # LLM config (OpenAI-compatible). Leave llm_api_key empty to disable AI and
     # fall back to keyword matching. base_url lets you point at OpenAI, Gemini's
