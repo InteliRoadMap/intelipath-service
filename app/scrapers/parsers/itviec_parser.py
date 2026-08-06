@@ -69,6 +69,63 @@ def _job_url_list(doc: BeautifulSoup) -> list[str]:
     return urls
 
 
+def _listing_url(page: int) -> str:
+    """Listing URL for one page, including the newest-first sort when configured."""
+    url = f"{settings.itviec_target}?page={page}"
+    sort = (settings.itviec_sort_query or "").strip().lstrip("&?")
+    return f"{url}&{sort}" if sort else url
+
+
+def dedup_key(company_name: str, title: str, location: str) -> str:
+    """Identity of a *job*, as opposed to a job posting.
+
+    A company that takes a listing down and re-posts it gets a fresh ITviec slug,
+    so the URL-based `recruitment_id` sees two unrelated rows and every count that
+    follows is inflated by the repost.
+
+    The company is part of the key and must stay that way: real postings share
+    generic titles across employers - "Test Automation Engineer" appears at both
+    TMA Solutions and Simpson Strong-Tie on the same day - and keying on the title
+    alone would merge two genuinely different jobs into one.
+    """
+    return "|".join([_slug(company_name), _slug(title), _slug(location)])
+
+
+def _check_newest_first(posted_dates: list, sort_configured: bool) -> None:
+    """Warn when the first page did not come back newest-first.
+
+    Silence here would be the dangerous outcome: the scraper would keep running,
+    keep filling the database, and every "last 30 days" figure downstream would be
+    computed over whatever ITviec felt like promoting that day.
+    """
+    known = [d for d in posted_dates if d]
+    if len(known) < 2:
+        logger.warning(
+            "ITviec: only %d of %d jobs on page 1 carried a posted date; cannot verify ordering.",
+            len(known), len(posted_dates),
+        )
+        return
+
+    if all(known[i] >= known[i + 1] for i in range(len(known) - 1)):
+        logger.info("ITviec: page 1 is newest-first (%s -> %s).", known[0], known[-1])
+        return
+
+    if sort_configured:
+        logger.warning(
+            "ITviec: ITVIEC_SORT_QUERY is set but page 1 came back out of order "
+            "(%s ... %s). The sort parameter is probably wrong - check it against "
+            "the site's own sort control before trusting any recency figure.",
+            known[0], known[-1],
+        )
+    else:
+        logger.warning(
+            "ITviec: page 1 is not newest-first (%s ... %s) and no sort parameter is "
+            "configured, so this scrape collected ITviec's default promoted order "
+            "rather than the newest jobs. Set ITVIEC_SORT_QUERY to fix it.",
+            known[0], known[-1],
+        )
+
+
 def _max_page(doc: BeautifulSoup) -> int:
     """Largest page number found in the pagination controls (defaults to 1)."""
     nums = [
@@ -238,9 +295,13 @@ def parse_itviec_jobs(limiter: int, db: Session) -> None:
     total_page = 1
     current_page = 1
     count = 0
+    # Posted dates seen on page 1, used to verify we really got newest-first.
+    first_page_dates: list = []
+    # Only a newest-first feed lets us stop as soon as a page holds nothing new.
+    sort_configured = bool((settings.itviec_sort_query or "").strip())
 
     while current_page <= total_page:
-        url = f"{settings.itviec_target}?page={current_page}"
+        url = _listing_url(current_page)
         logger.info(f"Parsing ITviec Jobs {url}")
 
         doc = CurlEngine.get_document(url)
@@ -255,6 +316,10 @@ def parse_itviec_jobs(limiter: int, db: Session) -> None:
         if not job_urls:
             logger.warning(f"No jobs found on page {current_page}; stopping.")
             break
+
+        # Jobs on this page that the database has never seen. Used for the
+        # early stop below.
+        page_new_count = 0
 
         for job_url in job_urls:
             if limit_on and count >= limiter:
@@ -294,13 +359,16 @@ def parse_itviec_jobs(limiter: int, db: Session) -> None:
                         db.commit()
 
                 recruitments_dict[recruitment_id] = recruitment
+                posted = (
+                    datetime.strptime(recruitment["posted_date"], "%Y-%m-%d").date()
+                    if recruitment.get("posted_date") else None
+                )
+                if current_page == 1:
+                    first_page_dates.append(posted)
+
                 db_recruitment = db.query(Recruitment).filter(Recruitment.recruitment_id == recruitment_id).first()
                 if not db_recruitment:
                     deadline = datetime.strptime(recruitment["application_deadline"], "%Y-%m-%d").date()
-                    posted = (
-                        datetime.strptime(recruitment["posted_date"], "%Y-%m-%d").date()
-                        if recruitment.get("posted_date") else None
-                    )
                     db.add(Recruitment(
                         recruitment_id=recruitment["recruitment_id"],
                         recruitment_link=recruitment["recruitment_link"],
@@ -310,12 +378,14 @@ def parse_itviec_jobs(limiter: int, db: Session) -> None:
                         experience=recruitment["experience"],
                         posted_date=posted,
                         application_deadline=deadline,
+                        dedup_key=dedup_key(company["name"], recruitment["title"], recruitment["location"]),
                         tags=recruitment["tags"],
                         descriptions=recruitment["descriptions"],
                         general_infos=recruitment["general_infos"],
                         related_tags=recruitment["related_tags"],
                     ))
                     db.commit()
+                    page_new_count += 1
 
                 post = {
                     "post_id": str(uuid.uuid4()),
@@ -340,6 +410,30 @@ def parse_itviec_jobs(limiter: int, db: Session) -> None:
             except Exception as e:
                 logger.error(f"Error scraping ITviec job {job_url}: {e}")
                 db.rollback()
+
+        # Checked once, on the page whose order we actually control. If this is not
+        # newest-first then "jobs from the last 30 days" downstream is measuring the
+        # wrong population, and that is worth saying loudly rather than discovering
+        # from a chart that looks subtly wrong.
+        if current_page == 1:
+            _check_newest_first(first_page_dates, bool((settings.itviec_sort_query or "").strip()))
+
+        # Incremental stop: with newest-first ordering, a page where every job is
+        # already stored means everything beyond it is older and also stored, so
+        # there is nothing left to find. This is what turns a daily run from
+        # "re-fetch the same N detail pages" into "pick up what appeared since
+        # yesterday" - typically one or two pages instead of fifty.
+        #
+        # Gated on the sort being configured, because without newest-first the
+        # ordering is arbitrary and a page of known jobs says nothing about the
+        # pages after it; stopping there would silently skip real listings.
+        if sort_configured and page_new_count == 0:
+            logger.info(
+                "ITviec: page %d contained no new jobs and the feed is newest-first; "
+                "stopping early. %d job(s) examined this run.",
+                current_page, count,
+            )
+            break
 
         current_page += 1
 

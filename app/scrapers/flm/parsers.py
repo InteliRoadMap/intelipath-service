@@ -63,7 +63,7 @@ def all_tables(soup: BeautifulSoup) -> list[list[dict]]:
 
 _DECISION_DATE_RE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
 
-
+    
 def _header_index(table: Tag) -> dict:
     """{header text (lowercased) -> column index} for a table's first row."""
     rows = table.find_all("tr")

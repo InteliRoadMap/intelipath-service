@@ -33,6 +33,9 @@ class Recruitment(Base):
     experience = Column(String(255))
     posted_date = Column(Date)
     application_deadline = Column(Date)
+    # Identity of the JOB, not of this posting: a re-post gets a fresh URL slug and
+    # therefore a fresh recruitment_id, which would double-count it in every trend.
+    dedup_key = Column(String(300), index=True)
     tags = Column(JSONB)
     descriptions = Column(JSONB)
     general_infos = Column(JSONB)
@@ -46,6 +49,9 @@ class ProcessedRecruitment(Base):
     descriptions = Column(JSONB)
     posted_date = Column(Date)
     application_deadline = Column(Date)
+    # Copied through from the raw row so the backend can collapse re-posts without
+    # having to re-derive the key from a jsonb blob.
+    dedup_key = Column(String(300), index=True)
 
 class RecruitmentPost(Base):
     __tablename__ = "recruitment_posts"

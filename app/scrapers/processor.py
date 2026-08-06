@@ -139,7 +139,8 @@ def process_unprocessed_data(db: Session):
             recruitment_infos=recruitment_infos,
             descriptions=descriptions,
             posted_date=rec.posted_date,
-            application_deadline=rec.application_deadline
+            application_deadline=rec.application_deadline,
+            dedup_key=rec.dedup_key,
         )
         db.add(processed_rec)
         db.commit()
