@@ -82,13 +82,74 @@ def complete_json(system_prompt: str, user_prompt: str) -> Optional[dict]:
         return None
 
 
+# What the model gets told a skill IS, rather than four examples of one.
+#
+# The previous prompt asked for "canonical, well-known skill names" and gave four
+# positive examples. Measured over 913 postings that produced abstraction, not skills:
+# the model added `Cloud` to 58 postings, `API` to 49, `Oracle` to 31, `Database` to 13,
+# `Software Development` to 15 and `OOP` to 16 — while adding nothing at all to Python,
+# Java or Docker, which the keyword pass had already found. It was answering "what area
+# is this job in", which is not the question.
+#
+# The difference matters downstream and not only in the abstract. A posting that says
+# "AWS" is evidence about AWS; recording it as "Cloud" throws away the only part a
+# student can go and learn, and `Cloud` then competes with real skills for a place in
+# the career's HIGH set — which is the readiness denominator.
+#
+# So the prompt now states the definition, shows the failures as negatives, and pins the
+# spelling rules that were forking the catalog (`Micro-service` beside `Microservices`,
+# `Fast API` beside `FastAPI`). The backend canonicalises again on arrival — see
+# SkillNameCanonicalizer — because a prompt is guidance and a catalog needs a guarantee.
+#
+# Deliberately NOT done: sending the catalog as an allowed vocabulary. Measured
+# elsewhere in this system (RepoSkillCandidateSelector), handing a model 1,466 skill
+# names returned zero matches — too much hay, no needle. Matching against the catalog is
+# the backend's job, where it cannot drown.
 _SKILL_SYSTEM_PROMPT = (
-    "You are a technical recruiter extracting the concrete technology and "
-    "professional skills required by an IT job description. Return canonical, "
-    "well-known skill names (e.g. 'React', 'Spring Boot', 'PostgreSQL', "
-    "'Kubernetes', 'CI/CD'). Normalise synonyms to one canonical form "
-    "(e.g. 'ReactJS'/'React.js' -> 'React'). Do not invent skills that are not "
-    "implied by the text. Ignore soft-fluff and company perks.\n"
+    "You extract the skills an IT job description requires.\n"
+    "\n"
+    "A skill is something a person can name, learn and be assessed on: a language, "
+    "framework, library, tool, platform, protocol, database, cloud service, or a named "
+    "practice (e.g. 'TDD', 'Code Review', 'Pair Programming').\n"
+    "\n"
+    "Do NOT return:\n"
+    "- Category words. 'Cloud', 'API', 'Database', 'Software Development', "
+    "'Automation', 'Programming', 'Architecture', 'Security', 'Testing' name a whole "
+    "field, not a skill. If the posting says AWS, return 'AWS' — never 'Cloud'. If it "
+    "says PostgreSQL, return 'PostgreSQL' — never 'Database'.\n"
+    "- Combined names. Split them: 'Cloud Computing & AWS' -> 'AWS'; "
+    "'Java / Kotlin' -> 'Java', 'Kotlin'; 'Git and Version Control' -> 'Git'.\n"
+    "- Section headings. Anything ending in Fundamentals, Basics, Techniques, "
+    "Methodologies, Tools, Strategies, Patterns, Styles or Principles.\n"
+    "- Job titles, seniority, soft skills, languages spoken, perks, or company benefits.\n"
+    "- Anything the text does not actually require. Do not guess a stack from the "
+    "industry or the company name.\n"
+    "\n"
+    "The ban is on the CATEGORY, never on a product inside it. A named technology is "
+    "always returned, whichever banned word describes its field: Redis and PostgreSQL "
+    "are databases and both are returned; Kafka and RabbitMQ are messaging and both are "
+    "returned; OAuth and JWT are security and both are returned; Cypress and JUnit are "
+    "testing and both are returned. Reject 'Database', keep 'Redis'.\n"
+    "\n"
+    "Spelling — use the official form, singular, with no duplicated acronym:\n"
+    "  'Micro-service', 'Microservices Architecture' -> 'Microservices'\n"
+    "  'Fast API' -> 'FastAPI'      'React.js', 'ReactJS' -> 'React'\n"
+    "  'RESTful', 'REST API'  -> 'REST'\n"
+    "  'Google Cloud Platform (GCP)' -> 'GCP'\n"
+    "  'Elastic Search' -> 'Elasticsearch'\n"
+    "Keep a version only when the version is the name: 'HTML5', '.NET', 'Vue 3'.\n"
+    "\n"
+    "The description may be in Vietnamese; the skill names are still written in their "
+    "usual English form.\n"
+    "\n"
+    "Example — 'Tuyển Backend Developer: thành thạo Java, Spring Boot, làm việc với "
+    "PostgreSQL và Redis, triển khai trên AWS, hiểu về microservices và bảo mật API. "
+    "Ưu tiên biết Docker. Lương thoả thuận, thưởng tháng 13.'\n"
+    '{"skills": ["Java", "Spring Boot", "PostgreSQL", "Redis", "AWS", '
+    '"Microservices", "Docker"]}\n'
+    "Note what is absent: 'bảo mật API' became neither 'Security' nor 'API', because "
+    "neither is a thing to learn; the salary and bonus are not skills.\n"
+    "\n"
     'Respond ONLY as JSON: {"skills": ["Skill A", "Skill B"]}.'
 )
 

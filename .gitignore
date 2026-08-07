@@ -56,3 +56,14 @@ flm_se.json
 flm_coverage.json
 flm_overlay.json
 debug/
+
+# --- Local-only, never committed ---
+# Scratch dumps from prompt/extraction tuning (job descriptions pulled out of
+# the DB to eyeball). Regenerated on demand; all_desc.txt is ~3.5 MB.
+all_desc.txt
+desc_tmp.txt
+
+# Agent/assistant working directories
+.claude/
+.ua/
+.understand-anything/
